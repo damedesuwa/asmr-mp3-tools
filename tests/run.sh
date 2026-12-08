@@ -88,6 +88,33 @@ image "$M/W1/cover.jpg" 300x900
 bash "$MP3" --dir "$M" --apply --replace </dev/null > "$WORK/mp3_rep.log" 2>&1
 check "--replace: 커버가 바뀌고 1개만" test "$(sum "$M/W1/mp3/01 トラック.mp3")" != "$w1" -a "$(pics "$M/W1/mp3/01 トラック.mp3")" = 1
 
+# 이미 이미지가 들어 있는 파일: 오디오만 변환하고 이미지는 그대로
+K="$WORK/keep"
+image "$K/W/work_cover.jpg" 900x900
+image "$WORK/emb.jpg" 400x300
+tone "$K/W/low_art.mp3" 3 600 -c:a libmp3lame -b:a 128k -ar 48000 -ac 1
+"${FF[@]}" -i "$K/W/low_art.mp3" -i "$WORK/emb.jpg" -map 0:a -map 1:v -c copy -id3v2_version 3 \
+    -disposition:v:0 attached_pic "$K/W/low_art2.mp3" && mv "$K/W/low_art2.mp3" "$K/W/low_art.mp3"
+"${FF[@]}" -f lavfi -i "sine=f=300:d=3" -i "$WORK/emb.jpg" -map 0:a -map 1:v -c:a flac -c:v mjpeg \
+    -disposition:v:0 attached_pic "$K/W/art.flac"
+tone "$K/W/low_noart.mp3" 3 700 -c:a libmp3lame -b:a 128k
+pic_md5() { ffmpeg -nostdin -v error -i "$1" -map 0:v -c copy -f md5 -; }
+art_md5="$(pic_md5 "$K/W/low_art.mp3")"
+bash "$MP3" --dir "$K" </dev/null > "$WORK/keep_dry.log" 2>&1
+check "미리보기: 이미지가 있으면 기존 이미지 유지라고 알려 줌" grep -q '기존 이미지는 그대로 유지' "$WORK/keep_dry.log"
+bash "$MP3" --dir "$K" --apply </dev/null > "$WORK/keep.log" 2>&1
+check "이미지 있는 MP3: 오디오만 320k 로 변환" test "$(spec "$K/W/low_art.mp3")" = "mp3,44100,2,320000"
+check "이미지 있는 MP3: 기존 이미지가 바이트 그대로" test "$(pic_md5 "$K/W/low_art.mp3")" = "$art_md5"
+check "이미지 있는 MP3: 작품 커버로 바뀌지 않음 (400x300 유지)" test "$(cover "$K/W/low_art.mp3")" = "400,300"
+check "이미지 있는 FLAC: MP3 로 변환되고 이미지 유지" test "$(spec "$K/W/art.mp3")" = "mp3,44100,2,320000" -a "$(cover "$K/W/art.mp3")" = "400,300"
+check "이미지 없는 MP3: 작품 커버가 들어감" test "$(cover "$K/W/low_noart.mp3")" = "240,240"
+tone "$K/W2/again.mp3" 3 650 -c:a libmp3lame -b:a 128k
+"${FF[@]}" -i "$K/W2/again.mp3" -i "$WORK/emb.jpg" -map 0:a -map 1:v -c copy -id3v2_version 3 \
+    -disposition:v:0 attached_pic "$K/W2/a2.mp3" && mv "$K/W2/a2.mp3" "$K/W2/again.mp3"
+image "$K/W2/new.jpg" 500x500
+bash "$MP3" --dir "$K" --apply --replace </dev/null > "$WORK/keep_rep.log" 2>&1
+check "--replace: 이미지가 있어도 작품 커버로 바뀜" test "$(cover "$K/W2/again.mp3")" = "240,240"
+
 I="$WORK/interrupt"
 tone "$I/W/long.wav" 600 440
 image "$I/W/c.jpg" 300x300

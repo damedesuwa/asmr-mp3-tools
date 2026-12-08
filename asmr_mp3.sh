@@ -5,14 +5,14 @@
 #   bash asmr_mp3.sh --apply      실제 적용
 #   bash asmr_mp3.sh --help       도움말
 #   --dir 경로                    처리할 폴더 (기본: ~/storage/downloads/Moving)
-#   --replace                     이미 커버가 있는 MP3 의 커버도 새로 넣음
+#   --replace                     이미 이미지가 있는 파일도 작품 커버로 바꿈
 #   --self-update                 이 스크립트를 저장소의 최신판으로 교체
 #   --version                     버전 표시
 #
 # 필요한 것: ffmpeg (Termux: pkg install ffmpeg). 다른 스크립트·파이썬 모듈은 쓰지 않는다.
 set -uo pipefail
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 DEFAULT_DIR="$HOME/storage/downloads/Moving"
 AUDIO_EXTS="mp3 wav flac m4a aac ogg opus wma aiff aif mp4"
 IMAGE_EXTS="jpg jpeg png webp bmp gif"
@@ -26,7 +26,7 @@ asmr_mp3.sh — 오디오를 MP3 320 kbps CBR / 44,100 Hz / Stereo 로 통일하
   bash asmr_mp3.sh --apply      실제 적용
   bash asmr_mp3.sh --help       이 도움말
   옵션  --dir 경로    처리할 폴더 (기본: ~/storage/downloads/Moving, 하위 폴더 포함)
-        --replace     이미 커버가 있는 MP3 도 새 커버로 바꿈
+        --replace     이미 이미지가 있는 파일도 작품 커버로 바꿈
         --self-update 이 스크립트를 최신판으로 교체 (비공개 저장소: ~/.asmr_tools_token 에 GitHub 토큰)
 
 작품 = 처리할 폴더 바로 아래 폴더 하나 (그 안의 하위 폴더 포함)
@@ -35,7 +35,9 @@ asmr_mp3.sh — 오디오를 MP3 320 kbps CBR / 44,100 Hz / Stereo 로 통일하
        다른 작품의 이미지는 쓰지 않는다. 원본 이미지는 건드리지 않는다.
 
 오디오 (.mp3 .wav .flac .m4a .aac .ogg .opus .wma .aiff .aif .mp4)
-  - MP3 가 아니거나 규격이 다른 MP3 : 커버와 함께 다시 인코딩 (메타데이터·챕터는 지움)
+  - MP3 가 아니거나 규격이 다른 MP3 : 다시 인코딩 (메타데이터·챕터는 지움)
+        · 이미 이미지가 들어 있으면: 오디오만 변환하고 그 이미지는 그대로 유지 (작품 커버는 넣지 않음)
+        · 이미지가 없으면: 작품 커버를 함께 넣음
   - 규격에 맞는 MP3                 : 다시 인코딩하지 않음. 커버가 없으면 커버만 붙임 (오디오 그대로)
   - 같은 이름의 .mp3 가 이미 있으면 덮어쓰지 않음 (이름 충돌)
   - 이름에 .snow_v2_ / .snow_v3_ 가 들어간 파일은 제외
@@ -108,6 +110,10 @@ cover_size() {   # 붙어 있는 커버의 "가로x세로", 없으면 빈 문자
     ffprobe -v error -select_streams v -show_entries stream=width,height:stream_disposition=attached_pic \
         -of csv=p=0 "$1" 2>/dev/null | awk -F, '$3 == 1 { print $1 "x" $2; exit }'
 }
+pic_stream() {   # 붙어 있는 커버 이미지의 "스트림번호|코덱", 없으면 빈 문자열
+    ffprobe -v error -show_entries stream=index,codec_name:stream_disposition=attached_pic \
+        -of csv=p=0 "$1" 2>/dev/null | awk -F, '$3 == 1 { print $1 "|" $2; exit }'
+}
 image_size() { ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 "$1" 2>/dev/null; }
 audio_md5() { ffmpeg -nostdin -v error -i "$1" -map 0:a:0 -c copy -f md5 - 2>/dev/null; }
 compliant() { local c b s ch d; IFS='|' read -r c b s ch d <<<"$1"; [ "$c" = mp3 ] && [ "$b" = 320000 ] && [ "$s" = 44100 ] && [ "$ch" = 2 ]; }
@@ -132,6 +138,9 @@ verify() {   # verify 파일 기대커버(0/1) [기대오디오md5] -> 실패 �
     decodes "$f" -sseof -5 || { echo "끝부분 디코딩 실패"; return 1; }
     if [ "$want_cover" = 1 ] && [ "$(cover_size "$f")" != "${COVER_PX}x${COVER_PX}" ]; then
         echo "커버 ${COVER_PX}x${COVER_PX} 없음"; return 1
+    fi
+    if [ "$want_cover" = 2 ] && [ -z "$(pic_stream "$f")" ]; then      # 원래 있던 이미지를 유지해야 함
+        echo "기존 이미지가 사라짐"; return 1
     fi
     if [ -n "$want_md5" ] && [ "$(audio_md5 "$f")" != "$want_md5" ]; then
         echo "오디오가 원본과 다름"; return 1
@@ -295,7 +304,12 @@ for src in "${FILES[@]}"; do
     sr="$(cut -d'|' -f3 <<<"$info")" dur="$(cut -d'|' -f5 <<<"$info")"
     [[ "$sr" =~ ^[1-9][0-9]*$ ]] || { fail "$rel" "오디오를 읽을 수 없음"; continue; }
 
-    action=convert
+    action=convert keep=0 note=""
+    pic="$(pic_stream "$src")"
+    if [ -n "$pic" ] && [ $REPLACE = 0 ] && ! { [ $is_mp3 = 1 ] && compliant "$info"; }; then
+        keep=1 cover=""            # 이미 이미지가 있으면 오디오만 변환하고 그 이미지를 그대로 둔다
+        note=" (기존 이미지는 그대로 유지)"
+    fi
     if [ $is_mp3 = 1 ] && compliant "$info"; then
         has="$(cover_size "$src")"
         if [ -z "$cover" ]; then
@@ -307,14 +321,14 @@ for src in "${FILES[@]}"; do
         if [ -n "$has" ]; then echo "  커버 교체: ${COVER_SRC[$w]} (오디오는 그대로)"
         else echo "  커버만 추가: ${COVER_SRC[$w]} (오디오는 그대로)"; fi
     elif [ $is_mp3 = 1 ]; then
-        echo "  재인코딩: $(describe "$info") → 320k 44.1k 2ch${cover:+ + 커버}"
+        echo "  재인코딩: $(describe "$info") → 320k 44.1k 2ch${cover:+ + 커버}$note"
     else
         key="$(lower "$final")"
         if [ -e "$final" ] || [ -n "${CLAIMED[$key]:-}" ]; then
             echo "  이름 충돌: ${final#"$DIR"/} 가 이미 있어 덮어쓰지 않음"; N_CONFLICT=$((N_CONFLICT + 1)); continue
         fi
         CLAIMED[$key]=1
-        echo "  변환: $(describe "$info") → ${final#"$DIR"/}${cover:+ + 커버}"
+        echo "  변환: $(describe "$info") → ${final#"$DIR"/}${cover:+ + 커버}$note"
     fi
     if [ $MODE != apply ]; then
         [ $action = cover ] && N_COVER=$((N_COVER + 1)) || N_CONV=$((N_CONV + 1))
@@ -323,7 +337,7 @@ for src in "${FILES[@]}"; do
 
     tmp="$dir/.snow_v3_tmp_$$_$i.mp3"
     CUR_TMP="$tmp" CUR_SRC="$src" CUR_FINAL="$final" FF_ERR=""
-    want_cover=0; [ -n "$cover" ] && want_cover=1
+    want_cover=0; [ -n "$cover" ] && want_cover=1; [ $keep = 1 ] && want_cover=2
     if [ $action = cover ]; then
         md5="$(audio_md5 "$src")"
         ffmpeg -nostdin -v error -y -i "$src" -i "$cover" -map 0:a:0 -map 1:0 -c copy \
@@ -337,6 +351,13 @@ for src in "${FILES[@]}"; do
         if [ -n "$cover" ]; then
             args+=(-map 1:0 -c:v copy -id3v2_version 3 -metadata:s:v title="Album cover"
                    -metadata:s:v comment="Cover (front)" -disposition:v:0 attached_pic)
+        elif [ $keep = 1 ]; then
+            pcodec="${pic##*|}"; vc=copy
+            case "$pcodec" in mjpeg|png) ;; *) vc=mjpeg ;; esac        # MP3 에 넣을 수 있는 형식만 그대로 복사
+            args+=(-map "0:${pic%%|*}" -c:v "$vc")
+            [ $vc = mjpeg ] && args+=(-q:v 2)
+            args+=(-id3v2_version 3 -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)"
+                   -disposition:v:0 attached_pic)
         else
             args+=(-id3v2_version 0)
         fi
